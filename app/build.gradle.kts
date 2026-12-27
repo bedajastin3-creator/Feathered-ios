@@ -13,7 +13,7 @@ if (!googleServicesFile.exists()) {
       "client_info": {
         "mobilesdk_app_id": "1:1852910597:android:1181d0d2ec86042b16406c",
         "android_client_info": {
-          "package_name": "co.feathered.ap"
+          "package_name": "co.feathered.ap.dglnyy"
         }
       },
       "oauth_client": [],

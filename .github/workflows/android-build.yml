@@ -89,8 +89,12 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
+          set -euo pipefail
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Writing app/google-services.json from GOOGLE_SERVICES_JSON secret..."
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          else
+            echo "GOOGLE_SERVICES_JSON secret is empty; using repository app/google-services.json if present."
           fi
 
           if [ -f "app/google-services.json" ]; then
@@ -100,21 +104,20 @@ jobs:
           gradle_text = open("app/build.gradle.kts", encoding="utf-8").read()
           m = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle_text)
           if not m:
+              print("No applicationId found in app/build.gradle.kts; skipping google-services.json check.")
               sys.exit(0)
           app_id = m.group(1)
 
           path = "app/google-services.json"
-          data = json.load(open(path, encoding="utf-8"))
+          with open(path, encoding="utf-8-sig") as f:
+              data = json.load(f)
           clients = data.get("client") or []
-          matched = any(
-              (c.get("client_info", {}).get("android_client_info", {}).get("package_name") == app_id)
+          existing = [
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name")
               for c in clients
-          )
-          if not matched and clients:
-              existing = [
-                  c.get("client_info", {}).get("android_client_info", {}).get("package_name")
-                  for c in clients
-              ]
+          ]
+          print(f"Target applicationId: {app_id} | google-services.json clients: {existing}")
+          if app_id not in existing and clients:
               print(
                   f"::warning::google-services.json has {existing} but app/build.gradle.kts uses "
                   f"'{app_id}'. Adding a temporary CI client entry so Gradle can build. Register "
@@ -127,7 +130,12 @@ jobs:
               data["client"] = clients
               with open(path, "w", encoding="utf-8") as f:
                   json.dump(data, f, indent=2)
+              print(f"Updated {path} with client entry for '{app_id}'.")
+          elif app_id in existing:
+              print(f"OK: {path} already contains client '{app_id}'.")
           PY
+          else
+            echo "app/google-services.json does not exist yet; app/build.gradle.kts will create it with the matching applicationId."
           fi
 
       - name: Resolve Version Metadata
