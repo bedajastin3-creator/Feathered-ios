@@ -242,10 +242,37 @@ jobs:
         if: ${{ steps.secrets.outputs.can_sign != 'true' || github.event_name == 'pull_request' }}
         run: |
           set -euo pipefail
-          flutter build ios --release --no-codesign
-          rm -rf build/ios/ipa Payload
+          flutter build ios --release --no-codesign --config-only
+          rm -rf build/ios/derived build/ios/ipa Payload
+          xcodebuild \
+            -workspace ios/Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios/derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            ONLY_ACTIVE_ARCH=NO \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            build
+
+          APP_PATH="build/ios/derived/Build/Products/Release-iphoneos/Runner.app"
+          if [ ! -d "$APP_PATH" ] && [ -d "build/ios/iphoneos/Runner.app" ]; then
+            APP_PATH="build/ios/iphoneos/Runner.app"
+          fi
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::Could not find compiled Runner.app for unsigned IPA packaging."
+            find build/ios -maxdepth 5 -name "*.app" || true
+            exit 1
+          fi
+
           mkdir -p build/ios/ipa Payload
-          cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
+          cp -R "$APP_PATH" Payload/Runner.app
           zip -qry "build/ios/ipa/${APP_NAME}-unsigned.ipa" Payload
           rm -rf Payload
           ls -lh "build/ios/ipa/${APP_NAME}-unsigned.ipa"
