@@ -51,7 +51,7 @@ class FeatheredTheme {
           borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
         ),
       ),
-      dialogTheme: DialogTheme(
+      dialogTheme: DialogThemeData(
         backgroundColor: c.bgCard,
         surfaceTintColor: Colors.transparent,
         shape: RoundedRectangleBorder(

@@ -101,7 +101,14 @@ jobs:
             cp ios/Flutter/Debug.xcconfig /tmp/feathered_ios_backup/Flutter/
             cp ios/Flutter/Release.xcconfig /tmp/feathered_ios_backup/Flutter/
 
+            HAD_WIDGET_TEST=0
+            if [ -f "test/widget_test.dart" ]; then HAD_WIDGET_TEST=1; fi
+
             flutter create --platforms=ios --org co.feathered.ap --project-name feathered_social .
+
+            if [ "$HAD_WIDGET_TEST" -eq 0 ] && [ -f "test/widget_test.dart" ]; then
+              rm -f test/widget_test.dart
+            fi
 
             cp /tmp/feathered_ios_backup/Runner/Info.plist ios/Runner/
             cp /tmp/feathered_ios_backup/Runner/AppDelegate.swift ios/Runner/
