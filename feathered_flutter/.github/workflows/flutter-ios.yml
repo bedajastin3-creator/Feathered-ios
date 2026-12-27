@@ -1,31 +1,86 @@
-name: Feathered Flutter iOS Build
+name: Feathered Flutter iOS Build (IPA)
 
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
     inputs:
-      export_signed_ipa:
-        description: "Build signed IPA and optionally upload to TestFlight (requires signing secrets)"
+      export_method:
+        description: "IPA export method when signing secrets are configured"
         required: false
-        type: boolean
-        default: false
+        type: choice
+        default: "app-store-connect"
+        options:
+          - "app-store-connect"
+          - "ad-hoc"
+          - "development"
       upload_testflight:
         description: "Upload signed IPA to TestFlight via App Store Connect API key"
         required: false
         type: boolean
         default: false
+      include_simulator_app:
+        description: "Also upload unsigned iOS Simulator Runner.app artifact"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
-  build-ios:
+  build-ios-ipa:
+    name: Build Feathered iOS (.ipa)
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
+
+    env:
+      BUNDLE_ID: co.feathered.ap.dglnyy
+      APP_NAME: Feathered
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Check signing & Firebase secrets
+        id: secrets
+        env:
+          IOS_BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_PROVISIONING_PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
+          IOS_KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GOOGLE_SERVICE_INFO_PLIST_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+        run: |
+          if [ -n "$IOS_BUILD_CERTIFICATE_BASE64" ] && \
+             [ -n "$IOS_P12_PASSWORD" ] && \
+             [ -n "$IOS_PROVISIONING_PROFILE_BASE64" ] && \
+             [ -n "$IOS_PROVISIONING_PROFILE_NAME" ] && \
+             [ -n "$IOS_KEYCHAIN_PASSWORD" ] && \
+             [ -n "$APPLE_TEAM_ID" ]; then
+            echo "can_sign=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "can_sign=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Apple signing secrets not fully configured — building unsigned device .ipa (Feathered-unsigned.ipa)."
+          fi
+
+          if [ -n "$GOOGLE_SERVICE_INFO_PLIST_BASE64" ]; then
+            echo "has_google_plist=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_google_plist=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          if [ -n "$ASC_API_KEY_ID" ] && \
+             [ -n "$ASC_API_ISSUER_ID" ] && \
+             [ -n "$ASC_API_KEY_P8_BASE64" ]; then
+            echo "can_upload_testflight=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "can_upload_testflight=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
@@ -35,6 +90,7 @@ jobs:
 
       - name: Bootstrap Xcode wrapper if missing (preserves Feathered iOS files)
         run: |
+          set -euo pipefail
           if [ ! -d "ios/Runner.xcodeproj" ]; then
             echo "Runner.xcodeproj missing — backing up Feathered iOS configs and bootstrapping Xcode project..."
             mkdir -p /tmp/feathered_ios_backup/Runner /tmp/feathered_ios_backup/Flutter
@@ -44,21 +100,27 @@ jobs:
             cp ios/Podfile /tmp/feathered_ios_backup/
             cp ios/Flutter/Debug.xcconfig /tmp/feathered_ios_backup/Flutter/
             cp ios/Flutter/Release.xcconfig /tmp/feathered_ios_backup/Flutter/
+
             flutter create --platforms=ios --org co.feathered.ap --project-name feathered_social .
+
             cp /tmp/feathered_ios_backup/Runner/Info.plist ios/Runner/
             cp /tmp/feathered_ios_backup/Runner/AppDelegate.swift ios/Runner/
             cp /tmp/feathered_ios_backup/Runner/Runner.entitlements ios/Runner/
             cp /tmp/feathered_ios_backup/Podfile ios/
             cp /tmp/feathered_ios_backup/Flutter/Debug.xcconfig ios/Flutter/
             cp /tmp/feathered_ios_backup/Flutter/Release.xcconfig ios/Flutter/
+
+            # Ensure generated Xcode project uses the exact Feathered bundle ID
+            sed -i '' "s/co\.feathered\.ap\.featheredSocial\.RunnerTests/${BUNDLE_ID}.RunnerTests/g" ios/Runner.xcodeproj/project.pbxproj
+            sed -i '' "s/co\.feathered\.ap\.featheredSocial/${BUNDLE_ID}/g" ios/Runner.xcodeproj/project.pbxproj
           fi
 
       - name: Restore GoogleService-Info.plist from secret (FCM only)
-        if: ${{ env.GOOGLE_SERVICE_INFO_PLIST_BASE64 != '' }}
+        if: ${{ steps.secrets.outputs.has_google_plist == 'true' }}
         env:
           GOOGLE_SERVICE_INFO_PLIST_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
         run: |
-          echo "$GOOGLE_SERVICE_INFO_PLIST_BASE64" | base64 --decode > ios/Runner/GoogleService-Info.plist
+          printf '%s' "$GOOGLE_SERVICE_INFO_PLIST_BASE64" | tr -d '[:space:]' | base64 --decode > ios/Runner/GoogleService-Info.plist
 
       - name: Install Flutter packages
         run: flutter pub get
@@ -79,47 +141,39 @@ jobs:
           cd ios
           pod install --repo-update
 
-      - name: Build unsigned iOS simulator app (always runs)
-        if: ${{ !inputs.export_signed_ipa }}
-        run: flutter build ios --simulator --no-codesign
-
-      - name: Upload unsigned simulator app artifact
-        if: ${{ !inputs.export_signed_ipa }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: feathered-ios-simulator-app
-          path: build/ios/iphonesimulator/Runner.app
-          retention-days: 14
-
+      # ── Signed IPA path (when Apple signing secrets are configured) ──
       - name: Import signing certificate & provisioning profile
-        if: ${{ inputs.export_signed_ipa }}
+        if: ${{ steps.secrets.outputs.can_sign == 'true' && github.event_name != 'pull_request' }}
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
           P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
           BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
           KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
         run: |
-          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
-          CERT_PATH=$RUNNER_TEMP/build_certificate.p12
-          PP_PATH=$RUNNER_TEMP/build_pp.mobileprovision
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/build_certificate.p12"
+          PP_PATH="$RUNNER_TEMP/build_pp.mobileprovision"
 
-          echo -n "$BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERT_PATH"
-          echo -n "$BUILD_PROVISION_PROFILE_BASE64" | base64 --decode -o "$PP_PATH"
+          printf '%s' "$BUILD_CERTIFICATE_BASE64" | tr -d '[:space:]' | base64 --decode -o "$CERT_PATH"
+          printf '%s' "$BUILD_PROVISION_PROFILE_BASE64" | tr -d '[:space:]' | base64 --decode -o "$PP_PATH"
 
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security import "$CERT_PATH" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
           security list-keychain -d user -s "$KEYCHAIN_PATH"
 
-          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
-          cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$PP_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/"
 
       - name: Generate ExportOptions.plist
-        if: ${{ inputs.export_signed_ipa }}
+        if: ${{ steps.secrets.outputs.can_sign == 'true' && github.event_name != 'pull_request' }}
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           PROVISIONING_PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
+          EXPORT_METHOD: ${{ inputs.export_method || 'app-store-connect' }}
         run: |
           cat > ios/ExportOptions.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -127,14 +181,14 @@ jobs:
           <plist version="1.0">
           <dict>
             <key>method</key>
-            <string>app-store-connect</string>
+            <string>${EXPORT_METHOD}</string>
             <key>teamID</key>
             <string>${APPLE_TEAM_ID}</string>
             <key>signingStyle</key>
             <string>manual</string>
             <key>provisioningProfiles</key>
             <dict>
-              <key>co.feathered.ap.dglnyy</key>
+              <key>${BUNDLE_ID}</key>
               <string>${PROVISIONING_PROFILE_NAME}</string>
             </dict>
             <key>uploadSymbols</key>
@@ -148,29 +202,88 @@ jobs:
           EOF
 
       - name: Build signed IPA
-        if: ${{ inputs.export_signed_ipa }}
-        run: flutter build ipa --release --export-options-plist=ios/ExportOptions.plist
+        if: ${{ steps.secrets.outputs.can_sign == 'true' && github.event_name != 'pull_request' }}
+        run: |
+          set -euo pipefail
+          rm -rf build/ios/ipa
+          flutter build ipa --release --export-options-plist=ios/ExportOptions.plist
+          ls -lh build/ios/ipa/*.ipa
 
       - name: Upload signed IPA artifact
-        if: ${{ inputs.export_signed_ipa }}
+        if: ${{ steps.secrets.outputs.can_sign == 'true' && github.event_name != 'pull_request' }}
         uses: actions/upload-artifact@v4
         with:
           name: feathered-ios-signed-ipa
           path: build/ios/ipa/*.ipa
+          if-no-files-found: error
           retention-days: 30
 
-      - name: Upload to TestFlight
-        if: ${{ inputs.export_signed_ipa && inputs.upload_testflight }}
+      # ── Unsigned device IPA fallback (always produces a .ipa when secrets are absent or on PRs) ──
+      - name: Build unsigned iOS release IPA
+        if: ${{ steps.secrets.outputs.can_sign != 'true' || github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          flutter build ios --release --no-codesign
+          rm -rf build/ios/ipa Payload
+          mkdir -p build/ios/ipa Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
+          zip -qry "build/ios/ipa/${APP_NAME}-unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh "build/ios/ipa/${APP_NAME}-unsigned.ipa"
+
+      - name: Upload unsigned IPA artifact
+        if: ${{ steps.secrets.outputs.can_sign != 'true' || github.event_name == 'pull_request' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: feathered-ios-unsigned-ipa
+          path: build/ios/ipa/*.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      # ── Optional Simulator build ──
+      - name: Build unsigned iOS simulator app (optional)
+        if: ${{ inputs.include_simulator_app }}
+        run: flutter build ios --simulator --no-codesign
+
+      - name: Upload simulator app artifact
+        if: ${{ inputs.include_simulator_app }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: feathered-ios-simulator-app
+          path: build/ios/iphonesimulator/Runner.app
+          retention-days: 14
+
+      # ── Optional TestFlight upload ──
+      - name: Upload signed IPA to TestFlight
+        if: ${{ steps.secrets.outputs.can_sign == 'true' && steps.secrets.outputs.can_upload_testflight == 'true' && inputs.upload_testflight && github.event_name != 'pull_request' }}
         env:
           ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
           ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
           ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
         run: |
-          mkdir -p ~/.appstoreconnect/private_keys
-          echo -n "$ASC_API_KEY_P8_BASE64" | base64 --decode > ~/.appstoreconnect/private_keys/AuthKey_${ASC_API_KEY_ID}.p8
+          set -euo pipefail
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          printf '%s' "$ASC_API_KEY_P8_BASE64" | tr -d '[:space:]' | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_API_KEY_ID}.p8"
           IPA_FILE=$(ls build/ios/ipa/*.ipa | head -n 1)
           xcrun altool --upload-app \
             --type ios \
             --file "$IPA_FILE" \
             --apiKey "$ASC_API_KEY_ID" \
             --apiIssuer "$ASC_API_ISSUER_ID"
+
+      - name: Write build summary
+        if: always()
+        env:
+          CAN_SIGN: ${{ steps.secrets.outputs.can_sign }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          {
+            echo "## Feathered iOS Build Summary (\`${BUNDLE_ID}\`)"
+            echo ""
+            if [ "$CAN_SIGN" = "true" ] && [ "$EVENT_NAME" != "pull_request" ]; then
+              echo "- **Artifact:** \`feathered-ios-signed-ipa\` (signed \`.ipa\` ready for TestFlight/App Store or Ad Hoc depending on \`export_method\`)"
+            else
+              echo "- **Artifact:** \`feathered-ios-unsigned-ipa\` (\`Feathered-unsigned.ipa\`, unsigned arm64 device \`.ipa\`)"
+              echo "- **Note:** Add Apple signing secrets (\`IOS_BUILD_CERTIFICATE_BASE64\`, \`IOS_P12_PASSWORD\`, \`IOS_PROVISIONING_PROFILE_BASE64\`, \`IOS_PROVISIONING_PROFILE_NAME\`, \`IOS_KEYCHAIN_PASSWORD\`, \`APPLE_TEAM_ID\`) to generate a signed \`.ipa\` for TestFlight/App Store."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

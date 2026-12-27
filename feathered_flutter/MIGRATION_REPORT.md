@@ -117,16 +117,19 @@
 4. The signed IPA is generated at `build/ios/ipa/Feathered.ipa`.
 
 ### Option B — GitHub Actions CI (`flutter-ios.yml`)
-1. Copy `feathered_flutter/.github/workflows/flutter-ios.yml` to `.github/workflows/flutter-ios.yml` if hosting `feathered_flutter/` as its own repository root.
-2. Add these GitHub Repository Secrets (**Settings → Secrets and variables → Actions**):
-   - `IOS_BUILD_CERTIFICATE_BASE64` — base64-encoded `.p12` Apple Distribution certificate
-   - `IOS_P12_PASSWORD` — password for the `.p12` file
-   - `IOS_PROVISIONING_PROFILE_BASE64` — base64-encoded `.mobileprovision` App Store profile
-   - `IOS_PROVISIONING_PROFILE_NAME` — exact profile name string
-   - `IOS_KEYCHAIN_PASSWORD` — temporary keychain password
-   - `APPLE_TEAM_ID` — 10-character Apple Team ID
-   - `GOOGLE_SERVICE_INFO_PLIST_BASE64` — base64-encoded `GoogleService-Info.plist`
-3. Trigger **Actions → Feathered Flutter iOS Build → Run workflow** with **`export_signed_ipa = true`**. Download the `feathered-ios-signed-ipa` artifact.
+The workflow is already placed at both `.github/workflows/flutter-ios.yml` (runs automatically when this repo is pushed to GitHub) and `feathered_flutter/.github/workflows/flutter-ios.yml` (if you split `feathered_flutter/` into its own repository).
+
+- **Without signing secrets (or on Pull Requests):** automatically builds an arm64 release bundle and uploads **`feathered-ios-unsigned-ipa`** (`Feathered-unsigned.ipa`).
+- **With Apple signing secrets configured:** automatically exports a signed `.ipa` and uploads **`feathered-ios-signed-ipa`** (supports `app-store-connect`, `ad-hoc`, or `development` via `workflow_dispatch`).
+
+Add these GitHub Repository Secrets (**Settings → Secrets and variables → Actions**) to enable signed `.ipa` builds:
+- `IOS_BUILD_CERTIFICATE_BASE64` — base64-encoded `.p12` Apple Distribution certificate
+- `IOS_P12_PASSWORD` — password for the `.p12` file
+- `IOS_PROVISIONING_PROFILE_BASE64` — base64-encoded `.mobileprovision` App Store/Ad Hoc profile
+- `IOS_PROVISIONING_PROFILE_NAME` — exact profile name string
+- `IOS_KEYCHAIN_PASSWORD` — temporary keychain password
+- `APPLE_TEAM_ID` — 10-character Apple Team ID
+- `GOOGLE_SERVICE_INFO_PLIST_BASE64` — base64-encoded `GoogleService-Info.plist` (optional, FCM push only)
 
 ---
 
@@ -143,7 +146,7 @@
    - `ASC_API_KEY_ID` — Key ID
    - `ASC_API_ISSUER_ID` — Issuer ID
    - `ASC_API_KEY_P8_BASE64` — base64-encoded `AuthKey_<KEY_ID>.p8`
-3. Trigger **Feathered Flutter iOS Build** with **`export_signed_ipa = true`** and **`upload_testflight = true`**.
+3. Trigger **Feathered Flutter iOS Build (IPA)** with **`export_method = app-store-connect`** and **`upload_testflight = true`**. (Signing activates automatically when the Apple signing secrets are configured.)
 
 ### Option B — Manual Upload (Transporter / `xcrun altool`)
 - **Transporter app** (macOS App Store): Drag `build/ios/ipa/Feathered.ipa` into Transporter and click **Deliver**.
