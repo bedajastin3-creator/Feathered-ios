@@ -93,6 +93,43 @@ jobs:
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           fi
 
+          if [ -f "app/google-services.json" ]; then
+            python3 - <<'PY'
+          import copy, json, re, sys
+
+          gradle_text = open("app/build.gradle.kts", encoding="utf-8").read()
+          m = re.search(r'applicationId\s*=\s*"([^"]+)"', gradle_text)
+          if not m:
+              sys.exit(0)
+          app_id = m.group(1)
+
+          path = "app/google-services.json"
+          data = json.load(open(path, encoding="utf-8"))
+          clients = data.get("client") or []
+          matched = any(
+              (c.get("client_info", {}).get("android_client_info", {}).get("package_name") == app_id)
+              for c in clients
+          )
+          if not matched and clients:
+              existing = [
+                  c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                  for c in clients
+              ]
+              print(
+                  f"::warning::google-services.json has {existing} but app/build.gradle.kts uses "
+                  f"'{app_id}'. Adding a temporary CI client entry so Gradle can build. Register "
+                  f"'{app_id}' in Firebase Console (or set applicationId back to 'co.feathered.ap') "
+                  "for real FCM push notifications."
+              )
+              cloned = copy.deepcopy(clients[0])
+              cloned.setdefault("client_info", {}).setdefault("android_client_info", {})["package_name"] = app_id
+              clients.append(cloned)
+              data["client"] = clients
+              with open(path, "w", encoding="utf-8") as f:
+                  json.dump(data, f, indent=2)
+          PY
+          fi
+
       - name: Resolve Version Metadata
         id: version
         env:
